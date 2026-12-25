@@ -7,6 +7,7 @@
 
 namespace lume::platform::windows::dock_sources {
 namespace detail {
+bool IsSettledWindow(HWND window);
 // Only a fully visible, settled foreground window is eligible for a minimize toggle.
 bool CanToggleForeground(HWND window, HWND foreground, std::optional<HWND> atPress);
 }  // namespace detail
@@ -25,9 +26,10 @@ std::vector<dock::RunningApp> RunningApps();
 // Restores and focuses the program's windows; a program already in front is
 // minimized, and one with several windows cycles to the next. A hidden WeChat
 // main window can also be restored. Returns false when there is no reusable
-// window (the caller starts the program instead).
+// window (the caller starts the program instead). focusTarget receives only
+// a window to bring forward, never the subject of a minimize toggle.
 bool ActivateProgram(const std::string& executable, bool animateActivation = false,
-                     std::optional<HWND> foregroundAtPress = std::nullopt);
+                     std::optional<HWND> foregroundAtPress = std::nullopt, HWND* focusTarget = nullptr);
 // Notification activation prefers an existing logged-in WeChat main window,
 // including its hidden tray window, and never toggles minimize or launches it.
 bool FocusWeChatApplication();
@@ -37,7 +39,7 @@ std::vector<dock::ProgramWindow> ProgramWindows();
 std::vector<dock::ProgramWindow> ProgramWindowsFor(const std::string& executable);
 // Restores and focuses a window; a window already in front is minimized.
 bool ActivateWindow(std::uint64_t handle, bool animateActivation = false,
-                    std::optional<HWND> foregroundAtPress = std::nullopt);
+                    std::optional<HWND> foregroundAtPress = std::nullopt, HWND* focusTarget = nullptr);
 // Selecting a preview always restores/focuses; it never toggles minimization.
 bool FocusWindow(std::uint64_t handle);
 // True when `path` is the Recycle Bin, or a shortcut to it.

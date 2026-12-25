@@ -10,6 +10,7 @@
 #include "platform/windows/dock/dock_window.h"
 #include "platform/windows/dock/launchpad_window.h"
 #include "platform/windows/local_settings_file_store.h"
+#include "platform/windows/lume_window_ids.h"
 #include "platform/windows/organizer/organizer_icon_client.h"
 #include "platform/windows/organizer/organizer_icons.h"
 #include "platform/windows/organizer/organizer_drop_target.h"
@@ -54,6 +55,7 @@ constexpr UINT_PTR EdgeSummonTimer = 0x7b8;
 constexpr UINT_PTR AutoHideTimer = 0x7b9;
 constexpr UINT_PTR MotionTimer = 0x7bb;
 constexpr UINT_PTR EdgeCheckTimer = 0x7bc;
+constexpr UINT_PTR FocusCheckTimer = 0x7bd;
 constexpr UINT EdgeSummonDwellMs = 150;
 constexpr ULONGLONG ColdLaunchGraceMs = 5000;
 constexpr int SummonHotkeyId = 0x7b6;
@@ -237,11 +239,75 @@ struct DockSession::Impl {
     ULONGLONG checkedScreens = 0;
     std::size_t activeSlot = 0, summonedSlot = 0;
     DockWindow& ActiveDock() const { return *docks[activeSlot]; }
+    struct FocusCheck {
+        HWND previous = nullptr;
+        HWND target = nullptr;
+        DWORD process = 0;
+        DWORD input = 0;
+        ULONGLONG started = 0;
+        bool wasRestored = false;
+        ULONGLONG retriedAt = 0;
+    } focusCheck;
+
+    void CancelFocusCheck() {
+        if (helper) KillTimer(helper, FocusCheckTimer);
+        focusCheck = {};
+    }
+    void ActivateFromDock(std::size_t index) {
+        CancelFocusCheck();
+        LASTINPUTINFO input{sizeof(input)};
+        const bool knownInput = GetLastInputInfo(&input) != FALSE;
+        FocusCheck check{GetForegroundWindow(), nullptr, 0, input.dwTime, GetTickCount64()};
+        Activate(index, ActiveDock().ClickForeground(), &check.target);
+        if (!helper || !knownInput || !check.previous || !check.target || check.previous == check.target ||
+            !GetWindowThreadProcessId(check.target, &check.process)) return;
+        check.wasRestored = GetForegroundWindow() == check.target && !IsIconic(check.target);
+        if (SetTimer(helper, FocusCheckTimer, 60, nullptr)) focusCheck = check;
+    }
+    void CheckFocus() {
+        // Windows can return focus to the old foreground while the real
+        // window is cloaked for the Dock animation. Respect any newer input.
+        const auto check = focusCheck;
+        const auto elapsed = GetTickCount64() - check.started;
+        LASTINPUTINFO input{sizeof(input)};
+        DWORD process = 0;
+        const auto foreground = GetForegroundWindow();
+        if (!check.target || elapsed > 950 || gameIdle || !prefs.enabled ||
+            !GetLastInputInfo(&input) || input.dwTime != check.input ||
+            !GetWindowThreadProcessId(check.target, &process) || process != check.process ||
+            (foreground && foreground != check.previous && foreground != check.target &&
+             GetAncestor(foreground, GA_ROOTOWNER) != check.target)) {
+            CancelFocusCheck();
+            return;
+        }
+        if (foreground == check.target && !IsIconic(check.target)) {
+            if (check.retriedAt) CancelFocusCheck();
+            else focusCheck.wasRestored = true;
+            return;
+        }
+        if (foreground != check.previous || elapsed < 200) return;
+        // A late minimize may overtake a completed restore. Never replay a
+        // restore that is still pending, or reopen a window closed to tray.
+        const bool minimizedAgain = check.wasRestored && IsWindowVisible(check.target) &&
+            IsIconic(check.target) && !GetPropW(check.target, window_ids::AnimationOwnerProperty);
+        if (!minimizedAgain && !dock_sources::detail::IsSettledWindow(check.target)) return;
+        // A cross-thread foreground request can be accepted before it takes
+        // effect. Check the result before allowing one final focus attempt.
+        if (check.retriedAt) {
+            if (GetTickCount64() - check.retriedAt < 160) return;
+            CancelFocusCheck();
+        } else if (minimizedAgain) {
+            CancelFocusCheck();
+        } else {
+            focusCheck.retriedAt = GetTickCount64();
+        }
+        dock_sources::FocusWindow(reinterpret_cast<std::uint64_t>(check.target));
+    }
     DockWindowPorts Ports(std::size_t slot) {
         return DockWindowPorts{[this](const dock::Item& item) { return Icon(item); },
             [this,slot](std::size_t index) {
                 activeSlot=slot;
-                Activate(ResolveDockItem(index), ActiveDock().ClickForeground());
+                ActivateFromDock(ResolveDockItem(index));
             },
             [this,slot](std::size_t index, POINT point) { activeSlot=slot; DockMenu(ResolveDockItem(index), point); },
             [this,slot](std::size_t index, std::size_t pinnedSlot, std::size_t lumePosition) {
@@ -274,6 +340,7 @@ struct DockSession::Impl {
                 return dock_sources::ProgramWindowsFor(target);
             },
             [this](std::uint64_t handle) {
+                CancelFocusCheck();
                 EndSummon();
                 dock_sources::FocusWindow(handle);
             },
@@ -1052,6 +1119,7 @@ struct DockSession::Impl {
         else icons.Stop();
         launchpadDesktop.clear();
         iconNotificationPending=std::make_shared<std::atomic_bool>(false);
+        CancelFocusCheck();
         if (helper) { DestroyWindow(helper); helper = nullptr; }
         if (current == this) current = nullptr;
     }
@@ -1089,6 +1157,7 @@ struct DockSession::Impl {
         }
         if (self && message == WM_HOTKEY && w == SummonHotkeyId) { self->BeginShortcutSummon(); return 0; }
         if (self && message == EdgeSummonRequested) { self->BeginEdgeSummon(false); return 0; }
+        if (self && message == WM_TIMER && w == FocusCheckTimer) { self->CheckFocus(); return 0; }
         if (self && message == WM_TIMER && w == EdgeSummonTimer) { self->BeginEdgeSummon(true); return 0; }
         if (self && message == WM_TIMER && w == AutoHideTimer) { self->CheckAutoHide(); return 0; }
         if (self && message == WM_TIMER && w == EdgeCheckTimer) {
@@ -1400,7 +1469,8 @@ struct DockSession::Impl {
             diag::Log("dock-notification-area", "Unable to start Explorer request");
         }
     }
-    void Activate(std::size_t index, std::optional<HWND> foregroundAtPress = std::nullopt) {
+    void Activate(std::size_t index, std::optional<HWND> foregroundAtPress = std::nullopt,
+                  HWND* focusTarget = nullptr) {
         if (index >= items.size()) return;
         const auto item = items[index];
         if (item.kind != dock::Kind::Collection) collectionPopup.Hide();
@@ -1425,7 +1495,7 @@ struct DockSession::Impl {
             const auto target = !item.runningProgram.empty() ? item.runningProgram :
                 item.orderIndex < targets.size() ? targets[item.orderIndex] : item.path;
             ActiveDock().RecordAppClick(index, target);
-            if (!dock_sources::ActivateProgram(target,prefs.animation,foregroundAtPress)) {
+            if (!dock_sources::ActivateProgram(target,prefs.animation,foregroundAtPress,focusTarget)) {
                 // A shortcut or an MSIX alias can change while Lume runs.
                 // Refresh it before cold-starting another instance.
                 const auto resolved = dock_sources::ShortcutTarget(item.path);
@@ -1433,7 +1503,7 @@ struct DockSession::Impl {
                 bool activated = false;
                 if (!resolved.empty() && pathKey(resolved) != pathKey(target)) {
                     ActiveDock().RecordAppClick(index, resolved);
-                    activated = dock_sources::ActivateProgram(resolved,prefs.animation,foregroundAtPress);
+                    activated = dock_sources::ActivateProgram(resolved,prefs.animation,foregroundAtPress,focusTarget);
                 }
                 if (!activated) {
                     // Slow cold starts (notably QQ) can receive several Dock
@@ -1462,13 +1532,13 @@ struct DockSession::Impl {
             // A running entry only switches windows. A stale entry or a focus
             // refusal must never start another instance.
             if (IsLumePath(item.path)) { if (openManager) openManager(); }
-            else dock_sources::ActivateProgram(item.path,prefs.animation,foregroundAtPress);
+            else dock_sources::ActivateProgram(item.path,prefs.animation,foregroundAtPress,focusTarget);
             SetTimer(helper, SettleTimer, 600, nullptr);
             return;
         case dock::Kind::Window:
             launchpad.Hide();
             ActiveDock().RecordAppClick(index, item.path);
-            dock_sources::ActivateWindow(item.window,prefs.animation,foregroundAtPress);
+            dock_sources::ActivateWindow(item.window,prefs.animation,foregroundAtPress,focusTarget);
             SetTimer(helper, SettleTimer, 40, nullptr);
             return;
         case dock::Kind::Separator: return;
