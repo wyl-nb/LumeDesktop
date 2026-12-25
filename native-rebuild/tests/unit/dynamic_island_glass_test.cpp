@@ -21,7 +21,13 @@ HWND GlassOf(HWND owner){
 }
 bool GlassShown(HWND island){
     const HWND glass=GlassOf(island);
-    return glass&&IsWindowVisible(glass)&&IsWindowVisible(island);
+    if (!glass || !IsWindowVisible(glass) || !IsWindowVisible(island)) return false;
+    constexpr LONG_PTR passThrough = WS_EX_TRANSPARENT | WS_EX_LAYERED;
+    Check((GetWindowLongPtrW(glass, GWL_EXSTYLE) & passThrough) == passThrough,
+          "glass margins pass clicks to other processes");
+    Check(!(GetWindowLongPtrW(island, GWL_EXSTYLE) & WS_EX_TRANSPARENT),
+          "island controls still receive clicks");
+    return true;
 }
 void Material(IslandMaterial material,bool topmost,const char* reason){
     platform::windows::IslandWindow window(GetModuleHandleW(nullptr),{});

@@ -41,6 +41,21 @@ int main(){
         toggled.Stop();Check(toggled.CachedPaths()==0,"full shutdown releases retained disabled-feature pixels");
     }
     {
+        std::atomic_uint calls{0};
+        const auto pixels=std::make_shared<const WidgetBitmap>(WidgetBitmap{1,1,{0xff4477aa}});
+        OrganizerIconCache toggled([&](const std::wstring&,const std::atomic_bool&,unsigned){
+            return ++calls<=2?std::shared_ptr<const WidgetBitmap>{}:pixels;
+        });
+        const std::wstring link=L"C:\\delayed.lnk";
+        Check(toggled.SetPaths({link},{}),"queue a temporarily unavailable shortcut");
+        Check(Until([&]{return calls==2&&OrganizerIconCache::ActiveWorkers()==0;}),
+              "initial shortcut lookup failed twice");
+        toggled.Suspend();
+        Check(toggled.SetPaths({link},{}),"enable Dock again during cooldown");
+        Check(Until([&]{return toggled.Find(link)==pixels&&OrganizerIconCache::ActiveWorkers()==0;}),
+              "reenabling retries a missing shortcut immediately");
+    }
+    {
         std::atomic_uint loads{0};
         const auto pixels=std::make_shared<const WidgetBitmap>(WidgetBitmap{1,1,{0xff4477aa}});
         OrganizerIconCache tabs([&](const std::wstring&,const std::atomic_bool&,unsigned){++loads;return pixels;},true);

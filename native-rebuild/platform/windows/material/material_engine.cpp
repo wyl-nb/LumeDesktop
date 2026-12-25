@@ -1,4 +1,5 @@
 #include "material_api.h"
+#include "glass_scope.h"
 #include "material_diagnostics.h"
 #include "context_mutex.h"
 #include "../lume_window_ids.h"
@@ -1156,7 +1157,11 @@ bool InitializeAndRun(GlassInstance* glass) {
       if (!activeCanvas->Place(nextCanvas)) { glass->lastError = E_FAIL; break; }
       surfaceCanvas = nextCanvas;
     }
-    frameCanvas->SetClickThrough(HasWideSurface(glass));
+    // The island owns its input. Even the frosted surface has a transparent
+    // margin below the tucked capsule, over other applications' title bars.
+    const bool island = glass->studioScope.load(std::memory_order_relaxed) ==
+                        lume::platform::windows::glass_scope::DynamicIsland;
+    frameCanvas->SetClickThrough(island || HasWideSurface(glass));
     const auto lensRead = std::chrono::steady_clock::now();
     const auto interactionNow = std::chrono::steady_clock::now();
     lume_glass::InteractionInput input;

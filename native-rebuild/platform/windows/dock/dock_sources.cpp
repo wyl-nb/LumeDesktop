@@ -389,14 +389,14 @@ bool detail::CanToggleForeground(HWND window, HWND foreground, std::optional<HWN
 }
 
 bool ActivateWindow(std::uint64_t handle, bool animateActivation, std::optional<HWND> foregroundAtPress,
-                    HWND* focusTarget) {
-    if (focusTarget) *focusTarget = nullptr;
+                    const RequestFocus& request) {
     const auto window = reinterpret_cast<HWND>(handle);
     if (!IsWindow(window)) return false;
     if (detail::CanToggleForeground(window, GetForegroundWindow(), foregroundAtPress))
         return MinimizeFromDock(window, animateActivation);
-    if (focusTarget) *focusTarget = window;
-    return BringForward(window, animateActivation);
+    if (!request) return BringForward(window, animateActivation);
+    request(window);
+    return true;
 }
 
 namespace {
@@ -517,12 +517,16 @@ bool BringForward(HWND window, bool animateActivation) {
         SendMessageTimeoutW(window, dock_animation::ActivatedMessage(), 0, 0,
                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, nullptr);
     }
-    const auto restore = [animateActivation](HWND hwnd) {
+    const auto responsive = [](HWND hwnd) {
+        return hwnd && !IsHungAppWindow(hwnd) &&
+            SendMessageTimeoutW(hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 80, nullptr);
+    };
+    const auto restore = [animateActivation, &responsive](HWND hwnd) {
         if (!IsIconic(hwnd)) return false;
         // Let responsive apps finish the native restore before focusing them.
         // If their UI thread is busy, queue the show rather than synchronously
         // waiting for it (which otherwise freezes every Dock icon).
-        if (!IsHungAppWindow(hwnd)) {
+        if (responsive(hwnd)) {
             SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0,
                                 SMTO_ABORTIFHUNG | SMTO_BLOCK, animateActivation ? 250 : 100, nullptr);
             if (!IsIconic(hwnd)) return false;
@@ -548,10 +552,6 @@ bool BringForward(HWND window, bool animateActivation) {
     // join the input queue of the current foreground thread and retry once.
     const DWORD self = GetCurrentThreadId();
     const DWORD foreground = GetWindowThreadProcessId(current, nullptr);
-    const auto responsive = [](HWND hwnd) {
-        return hwnd && !IsHungAppWindow(hwnd) &&
-            SendMessageTimeoutW(hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 80, nullptr);
-    };
     const bool attached = foreground && foreground != self && responsive(current) &&
         responsive(target) && AttachThreadInput(self, foreground, TRUE);
     SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
@@ -564,7 +564,7 @@ bool BringForward(HWND window, bool animateActivation) {
 enum class ProgramActivation { DockToggle, Focus };
 bool ActivateKnownProgram(const std::string& key, bool weChat, bool animateActivation,
                           ProgramActivation activation, std::optional<HWND> foregroundAtPress = std::nullopt,
-                          HWND* focusTarget = nullptr) {
+                          const RequestFocus& request = {}) {
     std::vector<HWND> mine;
     for (const auto& window : Windows())
         if (key.empty() ? weChat && IsWeChatProgram(window.target) : window.key == key) mine.push_back(window.handle);
@@ -580,7 +580,6 @@ bool ActivateKnownProgram(const std::string& key, bool weChat, bool animateActiv
             mine.erase(std::remove_if(mine.begin(), mine.end(), [](HWND hwnd) { return !WeChatMainWindow(hwnd); }), mine.end());
         } else {
             if (const HWND hidden = HiddenWeChatMainWindow(key)) {
-                if (focusTarget) *focusTarget = hidden;
                 if (WakeWeChatTray(hidden, key)) return true;
                 if (ShowWindowAsync(hidden, IsIconic(hidden) ? SW_RESTORE : SW_SHOW)) {
                     BringForward(hidden);
@@ -608,7 +607,10 @@ bool ActivateKnownProgram(const std::string& key, bool weChat, bool animateActiv
         // EnumWindows is top-down: the next window is the one behind the current.
         target = std::next(current) == mine.end() ? mine.front() : *std::next(current);
     }
-    if (focusTarget) *focusTarget = target;
+    if (request) {
+        request(target);
+        return true;
+    }
     if (BringForward(target, animateActivation)) return true;
     // A real window is already owned by the application. A denied focus or
     // deferred restore must not make a pinned shortcut start another session.
@@ -620,11 +622,10 @@ bool ActivateKnownProgram(const std::string& key, bool weChat, bool animateActiv
 }  // namespace
 
 bool ActivateProgram(const std::string& executable, bool animateActivation, std::optional<HWND> foregroundAtPress,
-                     HWND* focusTarget) {
-    if (focusTarget) *focusTarget = nullptr;
+                     const RequestFocus& request) {
     const auto key = PathKey(executable);
     return !key.empty() && ActivateKnownProgram(key, IsWeChatProgram(executable), animateActivation,
-                                                 ProgramActivation::DockToggle, foregroundAtPress, focusTarget);
+                                                 ProgramActivation::DockToggle, foregroundAtPress, request);
 }
 
 bool FocusWeChatApplication() {

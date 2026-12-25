@@ -12,6 +12,10 @@ inline UINT ActivatedMessage() {
     static const UINT message = RegisterWindowMessageW(L"Lume.Dock.Activated.v1");
     return message;
 }
+inline UINT PreviewRestoreMessage() {
+    static const UINT message = RegisterWindowMessageW(L"Lume.Dock.PreviewRestore.v1");
+    return message;
+}
 struct Targets {
     volatile LONG sequence;
     LONG count, bar, icons, edge;

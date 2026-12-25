@@ -960,6 +960,12 @@ int Scenario() {
     Check(dock.Show(items, true), "restart reattaches layer watcher");
     dock.Stop();
     ShowWindow(app, SW_MINIMIZE);
+    unsigned requests = 0;
+    HWND selected = nullptr;
+    Check(dock_sources::ActivateWindow(reinterpret_cast<std::uint64_t>(app), true, HWND{},
+              [&](HWND target) { ++requests; selected = target; }) &&
+          requests == 1 && selected == app && IsIconic(app),
+          "one thumbnail click selects the exact minimized HWND without restoring it early");
     Check(dock_sources::FocusWindow(reinterpret_cast<std::uint64_t>(app)) && !IsIconic(app),
           "preview selection restores the selected external window");
     Check(dock_sources::FocusWindow(reinterpret_cast<std::uint64_t>(app)) && !IsIconic(app),

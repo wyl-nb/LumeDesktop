@@ -35,8 +35,8 @@ public:
     // Input order is load priority. Recent mode retains up to the larger of
     // MaxIconPaths and the current request count. Current paths cannot be evicted.
     bool SetPaths(const std::vector<std::wstring>&,Notify,unsigned pixelSize=64);
-    // Explicit owner polling: two delayed recovery batches, then stop until
-    // the wanted paths/DPI change. Successful icons are never re-extracted.
+    // Two delayed recovery batches, then wait for a fresh SetPaths request
+    // after cooldown. Successful icons are never re-extracted at the same size.
     bool RetryMissing();
     std::shared_ptr<const WidgetBitmap> Find(const std::wstring&)const;
     std::size_t CachedPaths()const;

@@ -46,6 +46,7 @@ inline constexpr wchar_t ContentOccludedProp[] = L"LumeContentOccluded";
 inline constexpr wchar_t DesktopClassPrefix[] = L"LumeNativeDesktop";
 inline constexpr wchar_t AnimationOwnerProperty[] = L"Lume.MinimizeAnimation.Active.v1";
 inline constexpr wchar_t AnimationBypassProperty[] = L"Lume.MinimizeAnimation.Bypass.v1";
+inline constexpr wchar_t DockRestorePreview[] = L"Lume.Dock.RestorePreview.v1";
 inline constexpr wchar_t DockIconsClass[] = L"LumeNativeDesktopDock";
 inline constexpr wchar_t DockBarClass[] = L"LumeNativeDesktopDockBar";
 inline constexpr wchar_t LaunchpadClass[] = L"LumeDockLaunchpad";

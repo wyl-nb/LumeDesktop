@@ -86,9 +86,14 @@ struct OrganizerIconCache::Impl {
             }
             queue.clear();
             std::set<std::wstring_view> queued;
+            const auto now=GetTickCount64();
             for(const auto& path:paths){
                 const auto found=cache.find(path);
-                if((found==cache.end()||found->second.requestedSize!=requestedSize)&&
+                // After the finite retries, only a later inventory refresh
+                // can request another lookup. Repaints never start workers.
+                const bool retry=found!=cache.end()&&!found->second.pixels&&
+                    now>=found->second.retryAfter&&attempts[path]>=6;
+                if((found==cache.end()||found->second.requestedSize!=requestedSize||retry)&&
                    !(path==loading&&loadingSize==requestedSize)&&
                    queued.insert(path).second)queue.push_back(path);
             }
@@ -141,7 +146,8 @@ struct OrganizerIconCache::Impl {
                         auto& entry=cache[path];
                         if(pixels)entry.pixels=std::move(pixels);
                         entry.used=++useSerial;
-                        entry.retryAfter=GetTickCount64()+(attempts[path]<=2?5000:30000);
+                        const auto cooldown=attempts[path]<=2?5000u:30000u;
+                        entry.retryAfter=GetTickCount64()+(attempts[path]>=6?120000u:cooldown);
                         entry.requestedSize=pixelSize;if(active)callback=notify;
                         Trim();
                     }
@@ -169,6 +175,13 @@ struct OrganizerIconCache::Impl {
         if(worker.joinable())worker.join();
         std::lock_guard<std::mutex> lock(mutex);
         wanted.clear();queue.clear();loading.clear();loadingSize=0;notify={};accepting=false;
+        // A failed lookup is only valid for the current session. Keep warm
+        // bitmaps, but let the next enable start a fresh batch for misses.
+        attempts.clear();
+        for(auto it=cache.begin();it!=cache.end();){
+            if(!it->second.pixels)it=cache.erase(it);
+            else ++it;
+        }
     }
     void Stop(){
         Suspend();

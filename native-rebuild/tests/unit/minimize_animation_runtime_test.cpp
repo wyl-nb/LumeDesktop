@@ -743,6 +743,19 @@ int wmain(int argc,wchar_t** argv) {
         Check(publisher.RecordClick(clickProgram,0,anchor),"record the next Dock click after hiding");
         play(7,"reopen after interrupted launch");
         play(1,"title-minimize");Check(IsIconic(target),"window minimized");
+        Check(publisher.RecordClick(clickProgram,0,anchor),"record a minimized thumbnail click");
+        Check(SendMessageTimeoutW(target,dock_animation::PreviewRestoreMessage(),0,0,
+                  SMTO_ABORTIFHUNG,500,nullptr)!=0,"request a preview of the saved window");
+        const auto preview=static_cast<HWND>(RemovePropW(target,lume::window_ids::DockRestorePreview));
+        Check(preview && Until([&]{return GetPropW(preview,dock_genie::LastFrameProperty)!=nullptr;},1200),
+              "snapshot reaches the last frame before native restore");
+        DWORD previewCloak=0;
+        Check(IsIconic(target) && !GetPropW(target,lume::window_ids::AnimationOwnerProperty) &&
+              SUCCEEDED(DwmGetWindowAttribute(target,DWMWA_CLOAKED,&previewCloak,sizeof(previewCloak))) &&
+              !previewCloak,"preview neither restores nor cloaks the real application");
+        PostMessageW(preview,dock_genie::CancelPlayback,0,0);
+        Check(Until([&]{return !IsWindow(preview);}) && IsIconic(target),
+              "cancelling a preview leaves the application minimized");
         play(5,"restore");Check(!IsIconic(target),"window restored");
         play(10,"maximize");Check(IsZoomed(target),"window maximized");
         play(1,"minimize the maximized window");

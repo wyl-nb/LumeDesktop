@@ -292,8 +292,12 @@ bool Capture(Animation& a) {
 // DLL unloaded) removes it, and the Dock falls back to DWM's thumbnail.
 struct CloseMapping { void operator()(void* handle) const { CloseHandle(handle); } };
 using SnapshotHandle=std::unique_ptr<void,CloseMapping>;
-std::map<HWND,SnapshotHandle> snapshots;  // guarded by activeMutex
-void PublishSnapshot(HWND target,const Bitmap& image) {
+struct Snapshot {
+    SnapshotHandle mapping;
+    RECT frame;
+};
+std::map<HWND,Snapshot> snapshots;  // guarded by activeMutex
+void PublishSnapshot(HWND target,const Bitmap& image,RECT frame) {
     namespace slots=lume::platform::windows::dock_slots;
     if (!image.bits || image.width<=0 || image.height<=0) return;
     unsigned char* view=nullptr;
@@ -304,9 +308,10 @@ void PublishSnapshot(HWND target,const Bitmap& image) {
             SnapshotHandle mapping(CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,slots::SnapshotBytes,
                 slots::SnapshotName(reinterpret_cast<std::uintptr_t>(target)).c_str()));
             if (!mapping) return;
-            found=snapshots.emplace(target,std::move(mapping)).first;
+            found=snapshots.emplace(target,Snapshot{std::move(mapping),frame}).first;
         }
-        view=static_cast<unsigned char*>(MapViewOfFile(found->second.get(),FILE_MAP_WRITE,0,0,slots::SnapshotBytes));
+        view=static_cast<unsigned char*>(MapViewOfFile(found->second.mapping.get(),FILE_MAP_WRITE,0,0,slots::SnapshotBytes));
+        if (view) found->second.frame=frame;
     }
     if (!view) return;
     auto& header=*reinterpret_cast<slots::SnapshotHeader*>(view);
@@ -341,7 +346,7 @@ bool RestoreSnapshot(Animation& a) {
         std::lock_guard<std::mutex> lock(activeMutex);
         const auto found=snapshots.find(a.target);
         if (found!=snapshots.end()) view=static_cast<const BYTE*>(MapViewOfFile(
-            found->second.get(),FILE_MAP_READ,0,0,slots::SnapshotBytes));
+            found->second.mapping.get(),FILE_MAP_READ,0,0,slots::SnapshotBytes));
     }
     if (!view) return false;
     const auto& header=*reinterpret_cast<const slots::SnapshotHeader*>(view);
@@ -790,7 +795,7 @@ DWORD WINAPI Worker(void* value) {
 }
 // Return true only for a successfully started deferred minimize: CBT then
 // cancels the original transition while the worker owns its eventual replay.
-enum class Origin { Command, DockClick, BeforeShow, LegacyShow };
+enum class Origin { Command, DockClick, BeforeShow, LegacyShow, Preview };
 bool Start(HWND target,Kind kind,Origin origin=Origin::Command) {
     if (!Eligible(target)) return false;
     PhysicalCoordinates coordinates;
@@ -829,7 +834,7 @@ bool Start(HWND target,Kind kind,Origin origin=Origin::Command) {
         }
     }
     dock_animation::Destination destination{};
-    if ((origin==Origin::BeforeShow || origin==Origin::DockClick) && !preferences.dockOnly) return false;
+    if ((origin==Origin::BeforeShow || origin==Origin::DockClick || origin==Origin::Preview) && !preferences.dockOnly) return false;
     if (origin==Origin::LegacyShow && preferences.dockOnly) return false;
     bool clickOnly=origin==Origin::DockClick;
     if (origin==Origin::BeforeShow || origin==Origin::LegacyShow) {
@@ -851,6 +856,25 @@ bool Start(HWND target,Kind kind,Origin origin=Origin::Command) {
     }
     auto a=std::make_shared<Animation>(); a->link=std::move(link);a->settings=preferences;
     a->target=target;a->kind=kind;a->destination=destination;
+    if (origin==Origin::Preview) {
+        // Animate the last minimized frame without touching the real window.
+        // The Dock alone decides whether to commit activation at the end.
+        {
+            std::lock_guard<std::mutex> lock(activeMutex);
+            const auto found=snapshots.find(target);
+            if (found==snapshots.end()) return false;
+            a->rect=found->second.frame;
+        }
+        if (MonitorFromRect(&a->rect,MONITOR_DEFAULTTONULL)!=MonitorFromWindow(target,MONITOR_DEFAULTTONEAREST) ||
+            !a->image.Create(a->rect.right-a->rect.left,a->rect.bottom-a->rect.top) || !RestoreSnapshot(*a))
+            return false;
+        const auto ghost=SubmitDockFrame(*a);
+        if (!ghost) return false;
+        if (!IsIconic(target) || !SetPropW(target,lume::window_ids::DockRestorePreview,ghost))
+            CancelDockFrame(*a,ghost);
+        else InterlockedIncrement(&a->link->state->restored);
+        return false;
+    }
     a->captureAfterShow=origin==Origin::BeforeShow || (preferences.dockOnly && kind==Kind::Restore);
     a->cancel=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     a->captured=CreateEventW(nullptr,TRUE,FALSE,nullptr);
@@ -871,7 +895,7 @@ bool Start(HWND target,Kind kind,Origin origin=Origin::Command) {
             if (SubmitDockFrame(*a)) InterlockedIncrement(&a->link->state->dockClosed);
             return false;
         }
-        PublishSnapshot(target,a->image);
+        PublishSnapshot(target,a->image,a->rect);
     } else {
         // Claim the incoming surface while it is still hidden or minimized. Let
         // its UI thread finish showing/painting before asking it for pixels.
@@ -980,6 +1004,10 @@ void Shown(HWND hwnd,UINT message,WPARAM w,LPARAM parameter) {
             position && (position->flags&SWP_SHOWWINDOW);
         if (showing && !IsWindowVisible(hwnd) && !IsIconic(hwnd))
             Start(hwnd,Kind::Launch,Origin::BeforeShow);
+        return;
+    }
+    if (message==dock_animation::PreviewRestoreMessage()) {
+        if (IsIconic(hwnd) && IsWindowVisible(hwnd)) Start(hwnd,Kind::Restore,Origin::Preview);
         return;
     }
     const bool retry=message==RetryCaptureMessage();

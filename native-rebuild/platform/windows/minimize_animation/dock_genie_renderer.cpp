@@ -101,6 +101,7 @@ struct Playback {
     ~Playback() { if (ghost && IsWindow(ghost)) DestroyWindow(ghost); }
 };
 LRESULT CALLBACK OverlayProc(HWND hwnd,UINT message,WPARAM w,LPARAM l) {
+    if (message==CancelPlayback) { ShowWindow(hwnd,SW_HIDE); return 0; }
     if (message==WM_NCHITTEST) return HTTRANSPARENT;
     if (message==WM_ERASEBKGND) return 1;
     if (message==WM_PAINT) { ValidateRect(hwnd,nullptr); return 0; }
@@ -283,7 +284,7 @@ void Renderer::Frame() {
     const auto now=Clock::now();
     auto& plays=impl_->playing;
     plays.erase(std::remove_if(plays.begin(),plays.end(),[&](auto& a) {
-        if (!IsWindow(a->ghost)) return true;
+        if (!IsWindowVisible(a->ghost)) return true;
         if (a->lastFrame==Clock::time_point{}) {
             const float t=std::chrono::duration<float,std::milli>(now-a->start).count()/a->duration;
             if (!impl_->Draw(*a,std::clamp(t,0.f,1.f))) return true;
@@ -298,7 +299,8 @@ void Renderer::Frame() {
             // in composition, including when the UI thread resumes late.
             DWORD cloaked=0;
             if (now-a->lastFrame<std::chrono::milliseconds(100) &&
-                SUCCEEDED(DwmGetWindowAttribute(a->source,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked)
+                (IsIconic(a->source) ||
+                 (SUCCEEDED(DwmGetWindowAttribute(a->source,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked)))
                 return false;
         }
         InterlockedIncrement(&impl_->state->dockCompleted);
